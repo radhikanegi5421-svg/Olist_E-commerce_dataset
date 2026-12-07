@@ -1,1 +1,137 @@
+print("Running entire process")
+import glob
+import os
+import re
+import pandas as pd 
+
+# view tha data 
+files = sorted(glob.glob(r"C:\rad\*.csv"))
+for f in files :
+    df = pd.read_csv(f , low_memory= False)
+    complete_blank = {}
+    for col in df.columns : 
+        is_na = df[col].isna()
+        if df[col].dtype == "object" or str(df[col].dtype) == "string":
+            cleaned = df[col].astype(str).str.strip().str.lower()
+            is_blank_text = cleaned.isna(["","nan","none","nule","na","n/a","-"])
+            total_blank = int((is_na | is_blank_text).sum())
+        else:
+            total_blank = int(is_na.sum())
+        if total_blank > 0 :
+            complete_blank[col] = total_blank      
+
+    print("===============================")
+    print("file:", os.path.basename(f))
+    
+    print("Rows & Cloumns" , df.shape)
+    print("cloumns_name: \n",list(df.columns))
+    print("datatype :\n" ,df.dtypes)
+    print("top 5 row : \n ",df.head())
+    print("Blank(null):\n",complete_blank if complete_blank else "None(0)")
+    print("Duplicate Rows",df.duplicated().sum())
+
+# cleaning data
+
+input_folder = r"C:\rad"
+output_folder = r"C:\rad\clean_data"
+os.makedirs(output_folder, exist_ok=True)
+
+# file lena 
+files = sorted(glob.glob(os.path.join(input_folder,"*.csv")))
+
+for file_path in files :
+    file_name =os.path.basename(file_path)
+    df =pd.read_csv(file_path, low_memory= False)
+    before_rows =len(df)
+
+    # 100% duplecate remove
+    df = df.drop_duplicates().copy()
+
+    # clean column names with snake_case fix lenght typo
+    clean_cols = []
+    for col in df.columns:
+        c = col.strip().lower().replace("length","length")
+        c = re.sub(r"[^a-z0-9]+","_",c).strip("_")
+        clean_cols.append(c)
+    df.columns = clean_cols
+
+    # remove extra space and fill blank like with n/a
+
+    for col in df.select_dtypes(include=["object","string"]).columns:
+        s = df[col].astype(str).str.strip()
+        is_blank = df[col].isna() | s.str.lower().isin(
+        ["","nan","none","null","na","n/a","-"]
+        )
+        df[col] = s.mask(is_blank, pd.NA)
+
+    #  convert data / timestamp columns  datetime
+    for col in df.columns:
+        if(
+            "date" in col
+            or "timestamp" in col
+            or col.endswith("_at")
+            or col.endswith("_date")
+        ):
+            df[col] = pd.to_datetime(df[col],errors="coerce")
+
+    # convet numeric column into number like (lat/lng/price/freight/weight/size/qty/payment/zip)
+    numeric_hint = (
+        "lat",
+        "lng",
+        "price",
+        "freight",
+        "weight",
+        "lenght",
+        "height",
+        "width",
+        "qty",
+        "payment",
+        "installment",
+        "zip",
+        "score"
+    )
+    for col in df.columns:
+        if any (h in col for h in numeric_hint) and df[col].dtype == 'object':
+            df[col]=pd.to_numeric(df[col],errors="coerce")
+
+    # give name balnk product category as uncategorize 
+    if "product_category_name" in df.columns:
+        df["product_category_name"]=df["product_category_name"].fillna("uncategorize")
+
+    # clean data ko save 
+    out_path =os.path.join(output_folder, file_name)
+    df.to_csv(out_path, index = False)
+
+    after_rows = len(df)
+    print(
+        f"cleaned: {file_name} | Rows: {before_rows} -> {after_rows} (Remove {before_rows} exact duplicates)"
+    )
+    print("\nall clean file are save here", output_folder)
+
+from sqlalchemy import create_engine, text
+clean_folder = r"C:\rad\clean_data"
+db_url = "postgresql+psycopg2://postgres:radhika123@localhost:5432/olist_db"
+
+engine = create_engine(db_url)
+
+# verify the connection first
+with engine.connect() as conn:
+    version = conn.execute(text("SELECT version();")).scalar()
+    print("Connected to ", version)
+
+# load each cleaned CSV as a table matching its filename
+for path in sorted(glob.glob(os.path.join(clean_folder, "*.csv"))):
+    file_name = os.path.basename(path)
+    table_name = os.path.splitext(file_name)[0].lower()
+
+    df = pd.read_csv(path, low_memory=False)
+    df.to_sql(
+        name = table_name,
+        con = engine,
+        if_exists ="replace",
+        index = False,
+        chunksize = 5000,
+        method= "multi",
+    )
+    print(f"Loaded{len(df)} rows into table '{table_name}'")
 
